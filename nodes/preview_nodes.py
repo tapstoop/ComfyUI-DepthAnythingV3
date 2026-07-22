@@ -1,14 +1,17 @@
-"""
-Preview nodes for Point Clouds and Gaussian Splats
-"""
+"""Native ComfyUI previews for point clouds."""
+
 import logging
-from comfy_api.latest import io
+import uuid
+from pathlib import Path
+
+import folder_paths
+from comfy_api.latest import io, ui
 
 log = logging.getLogger("depthanythingv3")
 
 
 class DA3_PreviewPointCloud(io.ComfyNode):
-    """Preview point cloud PLY files in the browser using VTK.js"""
+    """Preview output PLY files with ComfyUI's built-in 3D viewer."""
 
     @classmethod
     def define_schema(cls):
@@ -17,7 +20,7 @@ class DA3_PreviewPointCloud(io.ComfyNode):
             display_name="DA3 Preview Point Cloud",
             category="DepthAnythingV3",
             is_output_node=True,
-            description="""Preview point cloud PLY files in 3D using VTK.js (scientific visualization).
+            description="""Preview point cloud PLY files using ComfyUI's native 3D viewer.
 
 Inputs:
 - file_path: Path to PLY file (typically from DA3 Save Point Cloud node)
@@ -25,19 +28,8 @@ Inputs:
   - RGB: Show original texture colors from PLY file
   - View ID: Color points by source view (requires view_id in PLY)
 
-Features:
-- VTK.js rendering engine
-- Trackball camera controls
-- Axis orientation widget
-- Adjustable point size
-- Toggle between RGB and view-based coloring
-- Max 2M points
-
-Controls:
-- Left Mouse: Rotate view
-- Right Mouse: Pan camera
-- Mouse Wheel: Zoom in/out
-- Slider: Adjust point size""",
+For safety, files must be .ply files inside the ComfyUI output directory.
+View ID recoloring supports ASCII PLY files with at most 2 million points.""",
             inputs=[
                 io.String.Input("file_path", default="", optional=True),
                 io.Combo.Input("color_mode", options=["RGB", "View ID"], default="RGB", optional=True),
@@ -54,40 +46,47 @@ Controls:
 
     @classmethod
     def execute(cls, file_path="", color_mode="RGB"):
-        """Preview the point cloud using VTK.js."""
-        import os
-        from pathlib import Path
-
-        log.info(f"preview() called with color_mode='{color_mode}', file_path='{file_path}'")
-
+        """Preview a validated output file without installing frontend assets."""
         if not file_path or file_path.strip() == "":
-            return io.NodeOutput(ui={"file_path": [""]})
+            return io.NodeOutput()
+
+        source_path, relative_path = _validated_output_ply(file_path)
 
         if color_mode == "RGB":
-            log.info(f"Using RGB mode, returning original file: {file_path}")
-            return io.NodeOutput(ui={"file_path": [file_path]})
+            return io.NodeOutput(ui=ui.PreviewUI3D(relative_path, None))
 
         # For View ID mode, we need to read PLY, recolor, and write temp file
         log.info(f"Attempting View ID mode for: {file_path}")
         try:
-            points, colors, confidence, view_id = _read_ply(file_path)
+            points, colors, confidence, view_id = _read_ply(source_path)
 
             if view_id is None:
-                return io.NodeOutput(ui={"file_path": [file_path]})
+                return io.NodeOutput(ui=ui.PreviewUI3D(relative_path, None))
 
             log.info(f"Recoloring {len(view_id)} points by view_id")
             colors = _color_by_view_id(view_id)
 
-            import folder_paths
-            output_dir = folder_paths.get_output_directory()
-            temp_path = Path(output_dir) / "comfyui_preview_pointcloud.ply"
-            _write_ply(temp_path, points, colors, confidence, view_id)
-            log.info(f"View ID mode: wrote temp file to {temp_path}")
-
-            return io.NodeOutput(ui={"file_path": [str(temp_path)]})
+            filename = f"da3_preview_{uuid.uuid4().hex}.ply"
+            preview_path = Path(folder_paths.get_output_directory()) / filename
+            _write_ply(preview_path, points, colors, confidence, view_id)
+            return io.NodeOutput(ui=ui.PreviewUI3D(filename, None))
         except Exception as e:
             log.error(f"Error processing PLY file: {e}")
-            return io.NodeOutput(ui={"file_path": [file_path]})
+            return io.NodeOutput(ui=ui.PreviewUI3D(relative_path, None))
+
+
+def _validated_output_ply(filepath):
+    output_root = Path(folder_paths.get_output_directory()).resolve()
+    candidate = Path(filepath).expanduser().resolve()
+    if candidate.suffix.lower() != ".ply":
+        raise ValueError("Point-cloud previews only accept .ply files")
+    if not candidate.is_file():
+        raise FileNotFoundError(candidate)
+    try:
+        relative = candidate.relative_to(output_root)
+    except ValueError as exc:
+        raise ValueError("Point-cloud previews are restricted to the ComfyUI output directory") from exc
+    return candidate, relative.as_posix()
 
 
 def _read_ply(filepath):
@@ -104,15 +103,21 @@ def _read_ply(filepath):
     has_view_id = False
     num_vertices = 0
 
-    with open(filepath, 'r') as f:
+    with open(filepath, 'r', encoding="utf-8") as f:
         line = f.readline().strip()
         if line != "ply":
             raise ValueError("Not a valid PLY file")
 
         while True:
             line = f.readline().strip()
+            if not line:
+                raise ValueError("Incomplete PLY header")
+            if line == "format binary_little_endian 1.0" or line == "format binary_big_endian 1.0":
+                raise ValueError("View ID recoloring currently requires an ASCII PLY file")
             if line.startswith("element vertex"):
                 num_vertices = int(line.split()[-1])
+                if num_vertices > 2_000_000:
+                    raise ValueError("Point cloud exceeds the 2 million point preview limit")
             elif line.startswith("property") and "red" in line:
                 has_color = True
             elif line.startswith("property") and "confidence" in line:

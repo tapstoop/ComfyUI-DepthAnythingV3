@@ -1,13 +1,26 @@
 [project]
 name = "ComfyUI-DepthAnythingV3"
-description = "Warning, uses experimental package `comfy-env` to attempt a one click isolated install. Will download and use pixi package manager. ComfyUI nodes to use Depth Anything V3, great depth estimation model from ByteDance."
-version = "0.1.18"
+description = "Native, modular ComfyUI nodes for Depth Anything V3. No runtime package manager or startup installer."
+version = "0.2.0"
 license = {file = "LICENSE"}
+requires-python = ">=3.10"
+dependencies = ["huggingface-hub>=0.25,<2"]
+
+[project.optional-dependencies]
+three-d = [
+    "e3nn>=0.5,<1",
+    "plyfile>=1,<2",
+    "pyfqmr>=0.3,<1",
+    "pygltflib>=1.16,<2",
+    "trimesh>=4,<5",
+]
+streaming = ["faiss-cpu>=1.8,<2", "pypose>=0.6,<1"]
 
 [project.urls]
-Repository = "https://github.com/PozzettiAndrea/ComfyUI-DepthAnythingV3"
+Repository = "https://github.com/tapstoop/ComfyUI-DepthAnythingV3"
+Issues = "https://github.com/tapstoop/ComfyUI-DepthAnythingV3/issues"
 
 [tool.comfy]
-PublisherId = "pznodes"
-DisplayName = "Depth Anything V3"
-Icon = "https://raw.githubusercontent.com/PozzettiAndrea/ComfyUI-DepthAnythingV3/main/assets/icon.png"
+PublisherId = "tapstoop"
+DisplayName = "Depth Anything V3 — Native"
+Icon = "https://raw.githubusercontent.com/tapstoop/ComfyUI-DepthAnythingV3/main/assets/icon.png"

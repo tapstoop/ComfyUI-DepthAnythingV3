@@ -6,11 +6,14 @@ import time (breaks meta-scan on CPU-only runners).
 import logging
 import torch
 import os
+from pathlib import Path
 
 import folder_paths
 from comfy_api.latest import io
 
-from .depth_anything_v3.configs import MODEL_CONFIGS, MODEL_REPOS
+from .depth_anything_v3.configs import MODEL_CONFIGS
+from .model_download import ensure_pinned_model, validate_safetensors_file
+from .model_manifest import MODEL_MANIFEST, MODEL_REPOS, SALAD_MANIFEST
 from .utils import DEFAULT_PATCH_SIZE, logger, check_model_capabilities
 
 
@@ -55,6 +58,38 @@ def _get_da3_model_list():
     known_models = list(MODEL_REPOS.keys())
     # Known models first, then any extra local files, deduplicated
     return list(dict.fromkeys(known_models + local_models))
+
+
+def _resolve_da3_model(model, download_policy):
+    """Resolve a local checkpoint or download a pinned official model."""
+    if download_policy in {"cpu_offload", "full_load", "gpu_only"}:
+        logger.warning(
+            "Migrating legacy loader value '%s' to download_policy='if_missing'.",
+            download_policy,
+        )
+        download_policy = "if_missing"
+    if download_policy not in {"if_missing", "local_only"}:
+        raise ValueError(f"Unknown download policy: {download_policy}")
+    if Path(model).name != model or "/" in model or "\\" in model:
+        raise ValueError("Model names cannot contain directory components")
+    if not model.lower().endswith(".safetensors"):
+        raise ValueError("Only .safetensors checkpoints are supported")
+
+    model_path = folder_paths.get_full_path("depth_anything_v3", model)
+    manifest = MODEL_MANIFEST.get(model)
+    if manifest is not None:
+        destination = Path(_da3_model_dir) / model
+        return str(ensure_pinned_model(
+            destination,
+            manifest,
+            allow_download=download_policy == "if_missing",
+            tqdm_class=_comfy_tqdm(),
+        ))
+    if model_path is None:
+        raise FileNotFoundError(
+            f"Local model '{model}' was not found in ComfyUI/models/depthanything3/."
+        )
+    return str(validate_safetensors_file(model_path))
 
 
 # Encoder embed dimensions for camera modules
@@ -350,6 +385,12 @@ def _build_da3_model(model_path, model_key, dtype, attention, state_dict=None):
     from *model_path*, avoiding a redundant disk read when the caller already
     has the weights in memory (e.g. after variant detection).
     """
+    manifest = MODEL_MANIFEST.get(Path(model_path).name)
+    validate_safetensors_file(
+        model_path,
+        expected_sha256=manifest["sha256"] if manifest else None,
+        expected_size=manifest["size"] if manifest else None,
+    )
     logger.info(f"[build] model_key={model_key}, dtype={dtype}, attention={attention}")
     config = MODEL_CONFIGS[model_key]
     logger.info(f"[build] config: encoder={config.get('encoder')}, dim_in={config.get('dim_in')}, "
@@ -589,8 +630,10 @@ class DownloadAndLoadDepthAnythingV3Model(io.ComfyNode):
                 io.Combo.Input("model", options=_get_da3_model_list(), default='da3_large.safetensors',
                                tooltip="Select a model. Auto-downloads from HuggingFace if not found locally in ComfyUI/models/depthanything3/."),
                 io.Combo.Input("precision", options=["auto", "bf16", "fp16", "fp32"], default="auto", optional=True),
-                io.Combo.Input("attention", options=["auto", "sdpa", "flash_attn", "sage"], default="auto", optional=True,
-                               tooltip="Attention backend. auto: best available (sage > flash_attn > sdpa)."),
+                io.Combo.Input("attention", options=["sdpa", "auto", "flash_attn", "sage"], default="sdpa", optional=True,
+                               tooltip="SDPA is the safe default. Optional accelerated backends must be installed separately."),
+                io.Combo.Input("download_policy", options=["if_missing", "local_only"], default="if_missing", optional=True,
+                               tooltip="Allow pinned Hugging Face downloads, or require an existing local model."),
             ],
             outputs=[
                 io.Custom("DA3MODEL").Output(display_name="da3_model"),
@@ -598,7 +641,7 @@ class DownloadAndLoadDepthAnythingV3Model(io.ComfyNode):
         )
 
     @classmethod
-    def execute(cls, model, precision="auto", attention="auto"):
+    def execute(cls, model, precision="auto", attention="sdpa", download_policy="if_missing"):
         device = _mm().get_torch_device()
 
         # Determine dtype
@@ -616,40 +659,9 @@ class DownloadAndLoadDepthAnythingV3Model(io.ComfyNode):
         else:
             dtype = torch.float32
 
-        # Resolve full path — auto-download from HuggingFace if not found locally
-        model_path = folder_paths.get_full_path("depth_anything_v3", model)
-        if model_path is None and model in MODEL_REPOS:
-            download_dir = os.path.join(folder_paths.models_dir, "depthanything3")
-            os.makedirs(download_dir, exist_ok=True)
-            try:
-                from huggingface_hub import hf_hub_download
-            except ImportError:
-                raise ImportError(
-                    "huggingface_hub is required to auto-download models. "
-                    "Install with: pip install huggingface_hub\n"
-                    "Or manually download and place in ComfyUI/models/depthanything3/"
-                )
-            logger.info(f"Auto-downloading {model} from HuggingFace ({MODEL_REPOS[model]})...")
-            hf_hub_download(
-                repo_id=MODEL_REPOS[model],
-                filename="model.safetensors",
-                local_dir=download_dir,
-                tqdm_class=_comfy_tqdm(),
-            )
-            # HuggingFace may save as model.safetensors — rename to expected name
-            hf_default = os.path.join(download_dir, "model.safetensors")
-            target_path = os.path.join(download_dir, model)
-            if os.path.exists(hf_default) and not os.path.exists(target_path):
-                os.rename(hf_default, target_path)
-            model_path = target_path
-            logger.info(f"Downloaded model to: {model_path}")
+        model_path = _resolve_da3_model(model, download_policy)
 
-        if model_path is None:
-            raise FileNotFoundError(
-                f"Model '{model}' not found in ComfyUI/models/depthanything3/ and not a known HuggingFace model."
-            )
-
-        # Auto-detect model variant from state_dict
+        # ComfyUI dispatches .safetensors files to the non-pickle loader.
         from comfy.utils import load_torch_file
         sd = load_torch_file(model_path)
         model_key = detect_da3_variant_with_filename_hint(sd, model)
@@ -732,36 +744,17 @@ class DA3_DownloadModel(io.ComfyNode):
 
     @classmethod
     def execute(cls, model):
-        download_path = os.path.join(folder_paths.models_dir, "depthanything3")
-        os.makedirs(download_path, exist_ok=True)
-        model_path = os.path.join(download_path, model)
-
-        if os.path.exists(model_path):
-            return io.NodeOutput(f"Model already exists: {model_path}")
-
-        try:
-            from huggingface_hub import hf_hub_download
-        except ImportError:
-            return io.NodeOutput("Error: huggingface_hub not installed. Install with: pip install huggingface_hub")
-
-        logger.info(f"Downloading model to: {model_path}")
-        repo = MODEL_REPOS[model]
-        hf_hub_download(
-            repo_id=repo,
-            filename="model.safetensors",
-            local_dir=download_path,
+        manifest = MODEL_MANIFEST[model]
+        model_path = ensure_pinned_model(
+            Path(_da3_model_dir) / model,
+            manifest,
+            allow_download=True,
             tqdm_class=_comfy_tqdm(),
         )
-        # The downloaded file might be named differently (model.safetensors)
-        downloaded_file = os.path.join(download_path, "model.safetensors")
-        if os.path.exists(downloaded_file) and not os.path.exists(model_path):
-            os.rename(downloaded_file, model_path)
-
-        return io.NodeOutput(f"Downloaded: {model_path}")
+        return io.NodeOutput(f"Verified model: {model_path}")
 
 
-SALAD_REPO_ID = "apozz/salad-safetensors"
-SALAD_FILENAME = "dino_salad.safetensors"
+SALAD_FILENAME = SALAD_MANIFEST["filename"]
 
 
 def _build_salad_model(ckpt_path):
@@ -771,6 +764,11 @@ def _build_salad_model(ckpt_path):
     constructed on the meta device (zero memory), then weights are
     assigned directly from the state_dict via ``assign=True``.
     """
+    validate_safetensors_file(
+        ckpt_path,
+        expected_sha256=SALAD_MANIFEST["sha256"],
+        expected_size=SALAD_MANIFEST["size"],
+    )
     import comfy.ops
     from comfy.utils import load_torch_file
     from .salad.model import VPRModel
@@ -822,28 +820,24 @@ class LoadSALADModel(io.ComfyNode):
             description="Load the SALAD model for loop closure detection. "
                         "Uses DINOv2 ViT-B14 backbone + SALAD aggregator (~340MB). "
                         "Auto-downloads from HuggingFace on first use.",
-            inputs=[],
+            inputs=[
+                io.Combo.Input("download_policy", options=["if_missing", "local_only"], default="if_missing", optional=True),
+            ],
             outputs=[
                 io.Custom("SALAD_MODEL").Output(display_name="salad_model"),
             ],
         )
 
     @classmethod
-    def execute(cls):
-        from huggingface_hub import hf_hub_download
-
+    def execute(cls, download_policy="if_missing"):
         download_dir = os.path.join(folder_paths.models_dir, "salad")
         os.makedirs(download_dir, exist_ok=True)
-        ckpt_path = os.path.join(download_dir, SALAD_FILENAME)
-
-        if not os.path.exists(ckpt_path):
-            logger.info(f"Downloading SALAD model from HuggingFace...")
-            hf_hub_download(
-                repo_id=SALAD_REPO_ID,
-                filename=SALAD_FILENAME,
-                local_dir=download_dir,
-                tqdm_class=_comfy_tqdm(),
-            )
+        ckpt_path = ensure_pinned_model(
+            Path(download_dir) / SALAD_FILENAME,
+            SALAD_MANIFEST,
+            allow_download=download_policy == "if_missing",
+            tqdm_class=_comfy_tqdm(),
+        )
 
         # Return JSON-safe config — model construction happens in consumer nodes
         config = {"checkpoint_path": str(ckpt_path)}

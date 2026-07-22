@@ -183,13 +183,13 @@
         "cnr_id": "ComfyUI-DepthAnythingV3",
         "ver": "f900962397f5dd3df02d3caba1e99b0cfe80c25a",
         "Node name for S&R": "DownloadAndLoadDepthAnythingV3Model",
-        "aux_id": "PozzettiAndrea/ComfyUI-DepthAnythingV3"
+        "aux_id": "tapstoop/ComfyUI-DepthAnythingV3"
       },
       "widgets_values": [
         "da3_large.safetensors",
         "auto",
-        "auto",
-        "cpu_offload"
+        "sdpa",
+        "if_missing"
       ]
     }
   ],
