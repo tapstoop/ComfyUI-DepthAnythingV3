@@ -1,7 +1,20 @@
-from comfy_env import register_nodes
+"""Native ComfyUI V3 entry point for Depth Anything V3."""
 
-NODE_CLASS_MAPPINGS, NODE_DISPLAY_NAME_MAPPINGS = register_nodes()
+from typing_extensions import override
+
+from comfy_api.latest import ComfyExtension, io
+
+from .nodes import NODE_CLASSES
 
 
-WEB_DIRECTORY = "./web"
-__all__ = ['NODE_CLASS_MAPPINGS', 'NODE_DISPLAY_NAME_MAPPINGS', 'WEB_DIRECTORY']
+class DepthAnythingV3Extension(ComfyExtension):
+    @override
+    async def get_node_list(self) -> list[type[io.ComfyNode]]:
+        return NODE_CLASSES
+
+
+async def comfy_entrypoint() -> DepthAnythingV3Extension:
+    return DepthAnythingV3Extension()
+
+
+__all__ = ["comfy_entrypoint"]

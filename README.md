@@ -1,24 +1,59 @@
-> [!WARNING]
-> Warning, uses experimental package `comfy-env` to attempt a one click isolated install. Will download and use pixi package manager.
+# ComfyUI Depth Anything V3 — native fork
 
-# ComfyUI Depth Anything V3
+This fork keeps the upstream node IDs and workflows while removing the invasive
+`comfy-env`/Pixi bootstrap. It uses ComfyUI's native V3 extension API and does
+not install packages, clone repositories, or copy frontend code at startup.
 
 ## Installation
 
-Three options, in order of speed → reliability:
+### Core depth nodes
 
-1. **ComfyUI Manager (recommended)** — search for `Depth Anything V3` in the Manager and click Install from the highest version displayed. If that doesn't work, try nightly.
-2. **Manager via Git URL** — in ComfyUI Manager: "Install via Git URL" with `https://github.com/PozzettiAndrea/ComfyUI-DepthAnythingV3.git`.
-3. **Manual (most reliable)**:
-   ```bash
-   cd ComfyUI/custom_nodes
-   git clone https://github.com/PozzettiAndrea/ComfyUI-DepthAnythingV3.git
-   cd ComfyUI-DepthAnythingV3
-   pip install -r requirements.txt --upgrade
-   python install.py
-   ```
+Install with ComfyUI Manager using this Git URL:
 
-> **Please report any problems** you hit during installation or use of my nodes — open a [Discussion](https://github.com/PozzettiAndrea/ComfyUI-DepthAnythingV3/discussions) or [Issue](https://github.com/PozzettiAndrea/ComfyUI-DepthAnythingV3/issues). Very grateful for your help! 🙏
+```text
+https://github.com/tapstoop/ComfyUI-DepthAnythingV3.git
+```
+
+Or install manually in the same Python environment as ComfyUI:
+
+```bash
+cd ComfyUI/custom_nodes
+git clone https://github.com/tapstoop/ComfyUI-DepthAnythingV3.git
+cd ComfyUI-DepthAnythingV3
+python -m pip install -r requirements.txt
+```
+
+Restart ComfyUI after installation. There is intentionally no `install.py`.
+
+### Optional features
+
+The core loader, single-image inference, multiview inference and tiling use the
+dependencies already provided by ComfyUI plus `huggingface-hub`. Extra export
+and streaming features can be enabled independently:
+
+```bash
+# Point-cloud and mesh export helpers
+python -m pip install -r requirements-3d.txt
+
+# Streaming loop-closure helpers
+python -m pip install -r requirements-streaming.txt
+```
+
+Flash Attention and SageAttention are optional. Install only a wheel explicitly
+compatible with the existing Python, Torch and CUDA versions. SDPA is the safe
+default and requires no additional CUDA wheel.
+
+## Model downloads and offline use
+
+Official models are downloaded only when a loader with `download_policy=if_missing`
+is executed. Sources are allowlisted, pinned to immutable Hugging Face commits and
+checked against published SHA-256 hashes before use.
+
+Set `download_policy=local_only` or `HF_HUB_OFFLINE=1` to disable network access.
+Custom local checkpoints remain supported when placed in
+`ComfyUI/models/depthanything3/`, but must use the `.safetensors` format.
+
+See [SECURITY.md](SECURITY.md) for the security guarantees and reporting policy.
 
 ---
 
@@ -138,7 +173,7 @@ Different models support different features:
 
 ## Community
 
-Questions or feature requests? Open a [Discussion](https://github.com/PozzettiAndrea/ComfyUI-DepthAnythingV3/discussions) on GitHub.
+Questions or feature requests? Open an [issue](https://github.com/tapstoop/ComfyUI-DepthAnythingV3/issues) on GitHub.
 
 Join the [Comfy3D Discord](https://discord.gg/bcdQCUjnHE) for help, updates, and chat about 3D workflows in ComfyUI.
 
@@ -146,6 +181,7 @@ Join the [Comfy3D Discord](https://discord.gg/bcdQCUjnHE) for help, updates, and
 
 - **Original Paper**: Haotong Lin, Sili Chen, Jun Hao Liew, et al. (ByteDance Seed Team)
 - **Original Implementation**: [PozzettiAndrea](https://github.com/PozzettiAndrea)
+- **Native packaging and security fork**: [tapstoop](https://github.com/tapstoop)
 - **V2-Style Normalization**: [Ltamann (TBG)](https://github.com/Ltamann) - See [TBG Takeaways: Depth Anything V3](https://www.patreon.com/posts/tbg-takeaways-v3-143804015) for workflow examples
 - **Based on**: Official [Depth Anything 3 repository](https://github.com/ByteDance-Seed/Depth-Anything-3)
 - **Inspiration**: [kijai's ComfyUI-Depth-Anything-V2](https://github.com/kijai/ComfyUI-DepthAnythingV2)
